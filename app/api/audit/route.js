@@ -17,7 +17,7 @@ export async function POST(req) {
     const pdf = await getDocumentProxy(new Uint8Array(bytes));
     const { text: textoPoliza } = await extractText(pdf, { mergePages: true });
 
-    // 3. Tu "IP Blindada" (Living Bluebooks)
+    // 3. Tu "IP Blindada" (Living Bluebooks) - SE MANTIENE IGUAL
     const blueprints = {
       incendio: `Actúa como un Auditor de Seguros Senior en Perú. Lee este condicionado de Incendio y Líneas Aliadas. Extrae: 1) ¿Qué cubre realmente la póliza? 2) Las 3 exclusiones más peligrosas (Terremoto, Lucro Cesante, Daños Eléctricos). 3) ¿Cómo funcionan los deducibles? 4) ¿Qué es el Infraseguro? 5) Guía de Siniestro: ¿A qué teléfono llamar, en qué plazo denunciar (3 días), y qué documentos exigir para la declaración formal (30 días)?`,
       
@@ -37,7 +37,22 @@ export async function POST(req) {
     // Seleccionamos el prompt según el ramo, o usamos incendio por defecto
     const promptAuditor = blueprints[ramo] || blueprints.incendio;
 
-    const instruccionFinal = promptAuditor + " Cita siempre el número de artículo o cláusula. Si algo no está en el texto, escribe 'No especificado en la póliza'.";
+    // 🔥 MODIFICACIÓN 1: Instrucción estricta para forzar el JSON
+    const instruccionFinal = promptAuditor + ` 
+    Cita siempre el número de artículo o cláusula. Si algo no está en el texto, escribe 'No especificado en la póliza'.
+    
+    IMPORTANTE: Debes devolver tu respuesta ESTRICTAMENTE en el siguiente formato JSON, sin texto adicional antes o después:
+    {
+      "resumen": {
+        "asegurado": "Nombre del asegurado o 'No especificado'",
+        "numero_poliza": "Número de póliza o 'No especificado'",
+        "fecha_inicio": "Fecha de inicio en formato YYYY-MM-DD o 'No especificado'",
+        "fecha_fin": "Fecha de fin en formato YYYY-MM-DD o 'No especificado'",
+        "monto_prima": "Monto total a pagar (solo números y puntos, ej: 1500.50) o 'No especificado'",
+        "moneda": "Moneda (ej: USD, PEN)"
+      },
+      "auditoria_completa": "Aquí va todo tu análisis detallado en formato Markdown con las respuestas a las preguntas solicitadas."
+    }`;
 
     // 4. Conectar con el motor de DeepSeek
     const respuestaDeepSeek = await fetch('https://api.deepseek.com/chat/completions', {
@@ -47,12 +62,13 @@ export async function POST(req) {
         'Authorization': `Bearer ${process.env.DEEPSEEK_API_KEY}` 
       },
       body: JSON.stringify({
-        model: 'deepseek-flash',
+        model: 'deepseek-chat', // 🔥 NOTA: 'deepseek-flash' no es un modelo oficial de la API, usa 'deepseek-chat' o 'deepseek-coder'
         messages: [
           { role: 'system', content: instruccionFinal },
           { role: 'user', content: textoPoliza }
         ],
-        temperature: 0.1 
+        temperature: 0.1,
+        response_format: { type: 'json_object' } // 🔥 MODIFICACIÓN 2: Forzamos a DeepSeek a devolver JSON
       })
     });
 
@@ -61,11 +77,23 @@ export async function POST(req) {
     }
 
     const datos = await respuestaDeepSeek.json();
-    const resultadoIA = datos.choices[0].message.content;
+    
+    // 🔥 MODIFICACIÓN 3: Parseamos la respuesta para que sea un objeto real y no texto
+    let resultadoJSON;
+    try {
+      resultadoJSON = JSON.parse(datos.choices[0].message.content);
+    } catch (e) {
+      console.error("DeepSeek no devolvió un JSON válido:", datos.choices[0].message.content);
+      // Si falla, devolvemos un texto plano como fallback para que no se rompa la web
+      resultadoJSON = { 
+        resumen: { asegurado: "Error", numero_poliza: "-", fecha_inicio: "-", fecha_fin: "-", monto_prima: "-", moneda: "-" },
+        auditoria_completa: datos.choices[0].message.content 
+      };
+    }
 
     return NextResponse.json({ 
       exito: true, 
-      auditoria: resultadoIA 
+      data: resultadoJSON // Ahora devolvemos el objeto estructurado
     });
 
   } catch (error) {
